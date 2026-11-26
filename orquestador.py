@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -174,18 +175,29 @@ class ClaudeNoResponde(RuntimeError):
     """Claude no está disponible (sin sesión, clave mala, sin saldo...): no tiene sentido seguir."""
 
 
+# En Windows claude es claude.cmd y subprocess no lo resuelve solo con el nombre
+CLAUDE_BIN = shutil.which("claude") or "claude"
+
+
 def comprobar_claude(repo, modelo=None):
     """Llamada mínima antes de empezar: si falla, paramos con un mensaje claro."""
-    cmd = ["claude", "-p", "Responde solo: OK", "--output-format", "json", "--max-turns", "1"]
+    cmd = [CLAUDE_BIN, "-p", "Responde solo: OK", "--output-format", "json", "--max-turns", "1"]
     if modelo:
         cmd += ["--model", modelo]
     try:
         code, out = sh(cmd, cwd=repo, timeout=120, env=ENTORNO)
     except FileNotFoundError:
         raise ClaudeNoResponde("No encuentro el comando claude. ¿Está instalado Claude Code y en el PATH?")
-    try:
-        data = json.loads(out.strip().splitlines()[-1])
-    except (json.JSONDecodeError, IndexError):
+    data = None
+    for linea in reversed(out.strip().splitlines()):   # puede haber avisos después del JSON
+        linea = linea.strip()
+        if linea.startswith("{") and '"type":"result"' in linea.replace(" ", ""):
+            try:
+                data = json.loads(linea)
+                break
+            except json.JSONDecodeError:
+                pass
+    if data is None:
         raise ClaudeNoResponde(f"claude no responde bien (código {code}):\n{out[-1500:]}")
     if data.get("is_error"):
         raise ClaudeNoResponde(f"claude devuelve un error: {data.get('result') or data}")
@@ -271,7 +283,7 @@ def claude(prompt, repo, herramientas, max_turnos, modelo=None, permiso="acceptE
     """Llama a `claude -p` y devuelve (texto_resultado, session_id)."""
     if GASTO["total"] >= MAX_USD_TOTAL:
         raise RuntimeError(f"Tope de gasto total alcanzado ({GASTO['total']:.2f} USD)")
-    cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+    cmd = [CLAUDE_BIN, "-p", prompt, "--output-format", "stream-json", "--verbose",
            "--permission-mode", permiso, "--max-turns", str(max_turnos),
            "--max-budget-usd", str(MAX_USD_LLAMADA)]
     if modelo:
